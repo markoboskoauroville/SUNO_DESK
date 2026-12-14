@@ -1,6 +1,5 @@
-# TEMPLATE mac-swift.yml from MANTRA_MANIFEST/workflows (source: G815_LIGHTS build.yml). Change APP (the .app name in
-# build/) and VERSION_FILE. build.sh must sign with "${SIGN:-Mantra Apps}"; here SIGN=- (ad hoc). On the Mac the
-# release zip is downloaded, unzipped into /Applications and re-signed "Mantra Apps" (workflows/README.md, Install).
+# Suno Groq Desk (from MANTRA_MANIFEST workflows/mac-swift.yml + the CEF lab's steps): CEF downloaded and libcef_dll_wrapper built ON THE RUNNER (cached by CEF version),
+# then the Swift app + ObjC++ bridge + helpers, ad-hoc signed, released as vN (Latest).
 name: build
 on:
   push:
@@ -16,10 +15,27 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+      - name: Resolve CEF
+        id: cef
+        run: python3 cef/tools/resolve_cef.py >> "$GITHUB_OUTPUT"; cat "$GITHUB_OUTPUT"
+      - name: Restore CEF
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/cef-dist
+          key: cef-macosarm64-${{ steps.cef.outputs.version }}-wrapper1
+      - name: CEF distribution + libcef_dll_wrapper
+        run: ./cef/fetch_cef.sh "${{ steps.cef.outputs.file }}" "${{ steps.cef.outputs.sha1 }}" "$HOME/cef-dist"
+      - name: Save CEF
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/cef-dist
+          key: cef-macosarm64-${{ steps.cef.outputs.version }}-wrapper1
       - name: Build
-        run: SIGN=- NO_INSTALL=1 ./build.sh
+        run: SIGN=- CEF_ROOT="$HOME/cef-dist/root" ./build.sh
       - name: Pack
-        run: cd build && ditto -c -k --keepParent "$APP.app" app.zip
+        run: cd build && ditto -c -k --sequesterRsrc --keepParent "$APP.app" app.zip && ls -la app.zip
       - name: Release (Latest)
         env:
           GH_TOKEN: ${{ github.token }}

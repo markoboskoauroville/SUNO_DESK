@@ -6,18 +6,17 @@
 import AppKit
 import SwiftUI
 
-let VERSION = 1
+let VERSION = 2
 let APP_NAME = "Suno Groq Desk"
 
-@main
+// Started from main.swift (the embedded Chromium needs its own start and message loop).
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var window: NSWindow!
-    static func main() { let app = NSApplication.shared; let d = AppDelegate(); app.delegate = d; app.setActivationPolicy(.regular); app.run() }
 
     func applicationDidFinishLaunching(_ n: Notification) {
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1500, height: 940),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
-        window.title = APP_NAME
+        window.title = ""                  // one title only: the name is drawn in the top bar (modules/one-title-only.md)
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.minSize = NSSize(width: 1000, height: 640)
@@ -31,7 +30,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         keys()
         Desk.shared.openStartSong()
         Updater.checkAtStart()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.enforceOneTitle() }
     }
+
+    /// the embedded Chromium closes its browser first, then the window goes
+    func windowShouldClose(_ sender: NSWindow) -> Bool { (SunoModel.shared.pane as? CEFPane)?.web.tryClose() ?? true }
 
     func buildMenu() {
         let menu = NSMenu(); let item = NSMenuItem(); menu.addItem(item)
@@ -87,7 +90,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { true }
     func applicationWillTerminate(_ n: Notification) { Desk.shared.saveLyrics(quiet: true) }
 
-    func enforceOneTitle() { window?.titleVisibility = .hidden }
+    func enforceOneTitle() { window?.titleVisibility = .hidden; if window?.title != "" { window?.title = "" } }
     func windowDidBecomeKey(_ n: Notification) { enforceOneTitle() }
     func windowDidResize(_ n: Notification) { enforceOneTitle() }
     func windowDidEnterFullScreen(_ n: Notification) { enforceOneTitle() }

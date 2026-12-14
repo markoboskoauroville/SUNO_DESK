@@ -56,6 +56,32 @@ final class WKPane: NSObject, WebPane, WKNavigationDelegate, WKUIDelegate {
     }
 }
 
+enum Engine {
+    /// true when the embedded Chromium started (main.swift); false = WebKit fallback
+    static var chromium = false
+    static var name: String { chromium ? "Chromium \(CEFRuntime.versionString.split(separator: "+").last.map(String.init) ?? "")" : "WebKit" }
+}
+
+/// the embedded Chromium (CEF) behind WebPane: cef/bridge/CEFBridge.mm (DevTools Runtime.evaluate, promises awaited)
+final class CEFPane: NSObject, WebPane, CEFWebViewDelegate {
+    let web = CEFWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+    var view: NSView { web }
+    var url: String { web.currentURL ?? "" }
+    var onChange: (() -> Void)?
+    override init() { super.init(); web.delegate = self }
+    func load(_ u: URL) { web.load(u.absoluteString) }
+    func back() { web.goBack() }
+    func reload() { web.reload() }
+    func run(_ body: String, completion: @escaping (Result<String, Error>) -> Void) {
+        web.evaluateJavaScript("(async () => { \(body) })()", detailedCompletion: { json, err in
+            if let json { completion(.success(json)) }
+            else { completion(.failure(NSError(domain: "Chromium", code: 1, userInfo: [NSLocalizedDescriptionKey: err ?? "JavaScript failed"]))) }
+        })
+    }
+    func cefWebView(_ v: CEFWebView, didChangeURL url: String) { onChange?() }
+    func cefWebView(_ v: CEFWebView, didFinishLoadWithStatus s: Int) { onChange?() }
+}
+
 enum SunoJS {
     /// his songs from Suno's feed, with the page's own session (signed in): id, title, style, exclude, lyrics, model, duration
     static func list(_ n: Int) -> String { """
@@ -124,10 +150,14 @@ final class SunoModel: ObservableObject {
     @Published var url = ""
     @Published var busy = ""
     init() {
-        let p = WKPane()
-        pane = p
-        p.onChange = { [weak self] in DispatchQueue.main.async { self?.url = p.url } }
-        p.load(URL(string: "https://suno.com/me")!)
+        if Engine.chromium {
+            let p = CEFPane(); pane = p
+            p.onChange = { [weak self] in DispatchQueue.main.async { self?.url = p.url } }
+        } else {
+            let p = WKPane(); pane = p
+            p.onChange = { [weak self] in DispatchQueue.main.async { self?.url = p.url } }
+        }
+        pane.load(URL(string: "https://suno.com/me")!)
     }
 
     func readLibrary() {

@@ -371,9 +371,15 @@ struct WaveformView: View {
                         ctx.fill(Path(CGRect(x: x0, y: laneTop, width: max(1, x1 - x0), height: waveH)), with: .color(c.opacity(0.13)))
                         ctx.fill(Path(CGRect(x: x0, y: 0, width: max(1, x1 - x0 - 1), height: 15)), with: .color(c.opacity(0.55)))
                         ctx.fill(Path(CGRect(x: x0, y: laneTop, width: 1, height: waveH)), with: .color(c.opacity(0.7)))
-                        if x1 - x0 > 26 {
-                            ctx.draw(Text(s.name.uppercased()).font(.system(size: 9.5, weight: .bold, design: .rounded)).foregroundColor(.white),
-                                     at: CGPoint(x: x0 + 4, y: 7.5), anchor: .leading)
+                        if x1 - x0 > 14 {
+                            let band = CGRect(x: x0, y: 0, width: max(1, x1 - x0 - 3), height: 15)
+                            let full = s.name.uppercased()
+                            let label = (x1 - x0) > CGFloat(full.count) * 7 + 8 ? full : String(full.prefix(max(1, Int((x1 - x0 - 6) / 7))))
+                            ctx.drawLayer { c in
+                                c.clip(to: Path(band))
+                                c.draw(Text(label).font(.system(size: 9.5, weight: .bold, design: .rounded)).foregroundColor(.white),
+                                       at: CGPoint(x: x0 + 4, y: 7.5), anchor: .leading)
+                            }
                         }
                     }
                     // the wave
@@ -408,9 +414,13 @@ struct WaveformView: View {
                         let x1 = i + 1 < tags.count ? CGFloat(tags[i + 1].start / dur) * size.width : size.width
                         ctx.fill(Path(CGRect(x: x0, y: size.height - laneBottom + 2, width: max(1, x1 - x0 - 1), height: 12)),
                                  with: .color(Color.white.opacity(0.07)))
-                        if x1 - x0 > 30 {
-                            ctx.draw(Text(t.name).font(.system(size: 9, weight: .medium)).foregroundColor(sk.dim),
-                                     at: CGPoint(x: x0 + 3, y: size.height - laneBottom + 8), anchor: .leading)
+                        if x1 - x0 > 20 {
+                            let lane = CGRect(x: x0, y: size.height - laneBottom + 2, width: max(1, x1 - x0 - 3), height: 12)
+                            ctx.drawLayer { c in
+                                c.clip(to: Path(lane))
+                                c.draw(Text(t.name).font(.system(size: 9, weight: .medium)).foregroundColor(sk.dim),
+                                       at: CGPoint(x: x0 + 3, y: size.height - laneBottom + 8), anchor: .leading)
+                            }
                         }
                     }
                     // time scale
@@ -452,7 +462,12 @@ struct SunoSide: View {
             Button("Create") { suno.pane.load(URL(string: "https://suno.com/create")!) }.buttonStyle(.borderless)
             Button("My songs") { suno.pane.load(URL(string: "https://suno.com/me")!) }.buttonStyle(.borderless)
         })) {
-            Text(suno.url).font(.system(size: 10, design: .monospaced)).foregroundStyle(sk.dim).lineLimit(1).truncationMode(.middle)
+            HStack {
+                Text(suno.url).font(.system(size: 10, design: .monospaced)).foregroundStyle(sk.dim).lineLimit(1).truncationMode(.middle)
+                Spacer()
+                Text(Engine.name).font(sk.value(10)).foregroundStyle(Engine.chromium ? sk.accent : sk.hot)
+                    .help(Engine.chromium ? "The embedded open-source Chromium (CEF)" : "WebKit fallback: Chromium did not start (is another copy open on its profile?)")
+            }
             WebPaneView(pane: suno.pane)
                 .clipShape(RoundedRectangle(cornerRadius: 6))
                 .overlay(RoundedRectangle(cornerRadius: 6).stroke(sk.line))
