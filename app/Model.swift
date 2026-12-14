@@ -95,6 +95,8 @@ final class Player: ObservableObject {
     @Published var duration: Double = 0
     @Published var playing = false
     @Published var volume: Float = 0.9 { didSet { av?.volume = volume } }
+    /// the in/out region played round and round (Desk.loop)
+    var loopRange: ClosedRange<Double>?
     private var av: AVAudioPlayer?
     private var timer: Timer?
 
@@ -107,10 +109,12 @@ final class Player: ObservableObject {
     func toggle() { playing ? pause() : play() }
     func play() {
         guard let av else { return }
+        if let r = loopRange, av.currentTime >= r.upperBound || av.currentTime < r.lowerBound { av.currentTime = r.lowerBound }
         av.play(); playing = true
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
             guard let self, let av = self.av else { return }
+            if let r = self.loopRange, av.currentTime >= r.upperBound || av.currentTime < r.lowerBound - 0.5 { av.currentTime = r.lowerBound }
             self.time = av.currentTime
             if !av.isPlaying { self.playing = false; self.timer?.invalidate() }
         }
@@ -138,6 +142,13 @@ final class Desk: ObservableObject {
     @Published var library: [LibrarySong] = []
     @Published var reference: LibrarySong?
     @Published var dirty = false
+    @Published var inPoint: Double?
+    @Published var outPoint: Double?
+    @Published var loop = false { didSet { syncLoop() } }
+    @Published var zoom: Double = 1            // 1 = the whole song in the window
+    @Published var viewStart: Double = 0       // seconds at the left edge when zoomed
+    @Published var busy = ""                   // a long step under way (recognising, sending)
+    @Published var fromSuno: [URL] = []        // song folders made by Send to Suno in this session
     private var bag: Set<AnyCancellable> = []
 
     static let home = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Music/Suno Desk")
@@ -186,6 +197,7 @@ final class Desk: ObservableObject {
         let orig = Self.readJSON(f.appendingPathComponent("lyrics.json"))
         lines = ((edited ?? orig)?["lines"] as? [[String: Any]] ?? []).map(LyricLine.from)
         dirty = false
+        inPoint = nil; outPoint = nil; loop = false; zoom = 1; viewStart = 0
         peaks = []; bands = []
         analysis = nil
         if let a = audioURL {
@@ -221,7 +233,7 @@ final class Desk: ObservableObject {
             if !mx.isEmpty, mn.count == mx.count {
                 let pps = SongAnalysis.num((a.raw["waveform"] as? [String: Any])?["points_per_second"]) ?? 99.77
                 peaksPerSecond = pps
-                peaks = zip(mn, mx).map { (lo, hi) in Float(max(abs(Double(hi) - 127.5), abs(Double(lo) - 127.5)) / 127.5) }
+                peaks = Self.normalised(zip(mn, mx).map { (lo, hi) in Float(max(abs(Double(hi) - 127.5), abs(Double(lo) - 127.5)) / 127.5) })
                 let lo = a.waveform("low"), mi = a.waveform("mid"), hi = a.waveform("high")
                 if lo.count == mx.count, mi.count == mx.count, hi.count == mx.count {
                     bands = (0..<mx.count).map { (Float(lo[$0]) / 255, Float(mi[$0]) / 255, Float(hi[$0]) / 255) }
@@ -247,8 +259,16 @@ final class Desk: ObservableObject {
                     out.append(min(1, m)); i = e
                 }
             }
-            DispatchQueue.main.async { if self.audioURL == url { self.peaksPerSecond = 100; self.peaks = out } }
+            DispatchQueue.main.async { if self.audioURL == url { self.peaksPerSecond = 100; self.peaks = Self.normalised(out) } }
         }
+    }
+
+    /// a quiet recording fills the height too: scaled so its loudest 0.5 % touch the edge
+    static func normalised(_ p: [Float]) -> [Float] {
+        guard p.count > 10 else { return p }
+        let ref = p.sorted()[Int(Double(p.count) * 0.995)]
+        guard ref > 0.001 else { return p }
+        return p.map { min(1, $0 / ref) }
     }
 
     // ------------------------------------------------------------------ karaoke
@@ -272,8 +292,62 @@ final class Desk: ObservableObject {
 
     // ------------------------------------------------------------------ editing (every line can be changed, added, deleted)
     func edit(_ id: UUID, _ text: String) {
-        guard let i = lines.firstIndex(where: { $0.id == id }), lines[i].text != text else { return }
-        lines[i].setText(text); dirty = true; autosave()
+        guard let i = lines.firstIndex(where: { $0.id == id }) else { return }
+        var t = text
+        if lines[i].tag {
+            let name = t.trimmingCharacters(in: CharacterSet(charactersIn: "[] "))
+            guard !name.isEmpty else { return }
+            t = "[\(name)]"
+        }
+        guard lines[i].text != t else { return }
+        lines[i].setText(t); dirty = true; autosave()
+    }
+    /// a line (or a section tag) one place up or down: a sung line crosses into the next section this way
+    func moveLine(_ id: UUID, _ step: Int) {
+        guard let i = lines.firstIndex(where: { $0.id == id }) else { return }
+        let j = i + step
+        guard j >= 0, j < lines.count else { return }
+        lines.swapAt(i, j); retimeTags(); dirty = true; autosave()
+    }
+    /// a new section starts at this line
+    func insertSection(before id: UUID, name: String = "Verse") {
+        guard let i = lines.firstIndex(where: { $0.id == id }) else { return }
+        lines.insert(LyricLine(text: "[\(name)]", tag: true, start: lines[i].start, end: nil, words: [], original: ""), at: i)
+        retimeTags(); dirty = true; autosave()
+    }
+    func retimeTags() {
+        for k in lines.indices where lines[k].tag { lines[k].start = lines[(k + 1)...].first { !$0.tag && $0.start != nil }?.start }
+    }
+
+    /// hear the source, organise it into sections, time it (Recognise.swift); the old lyrics go to versions/ first
+    func recognise() {
+        guard let f = folder, let a = audioURL else { return }
+        let vox = (song["vocals"] as? String).map { URL(fileURLWithPath: $0) }.flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil } ?? a
+        saveLyrics()
+        busy = "Listening to the song…"
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                let wav = try Recognise.speechWav(vox)
+                defer { try? FileManager.default.removeItem(at: wav) }
+                let heard = try Recognise.hear(wav, language: nil)
+                DispatchQueue.main.async { self.busy = "Organising verses and choruses…" }
+                let text = try Recognise.organise(heard.text)
+                let timed = Recognise.time(text, heard.words)
+                DispatchQueue.main.async {
+                    self.lines = timed; self.dirty = true
+                    let d: [String: Any] = ["source": "recognised in \(APP_NAME) v\(VERSION)", "timing": "free ring whisper-large-v3 word times",
+                                            "made": ISO8601DateFormatter().string(from: Date()), "lines": timed.map { $0.json() }]
+                    if let data = try? JSONSerialization.data(withJSONObject: d, options: [.prettyPrinted]) {
+                        try? data.write(to: f.appendingPathComponent("lyrics.json"))
+                    }
+                    try? FileManager.default.removeItem(at: f.appendingPathComponent("lyrics.edited.json"))
+                    self.dirty = false
+                    self.busy = ""; self.status = "Lyrics recognised: \(timed.filter { !$0.tag }.count) lines in \(timed.filter { $0.tag }.count) sections"
+                }
+            } catch {
+                DispatchQueue.main.async { self.busy = ""; self.status = "Recognising failed: \(error.localizedDescription)" }
+            }
+        }
     }
     func insertLine(after id: UUID) {
         guard let i = lines.firstIndex(where: { $0.id == id }) else { return }

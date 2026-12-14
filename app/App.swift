@@ -6,7 +6,7 @@
 import AppKit
 import SwiftUI
 
-let VERSION = 3
+let VERSION = 4
 let APP_NAME = "Suno Desk"
 
 // Started from main.swift (the embedded Chromium needs its own start and message loop).
@@ -72,6 +72,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     /// Space = play / pause, left / right = 5 s, up / down = previous / next line; only when no text field has the focus
     func keys() {
+        // ⌘-scroll over the waveform zooms around the mouse; a plain sideways scroll moves a zoomed view
+        NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { ev in
+            guard let cv = ev.window?.contentView else { return ev }
+            let p = CGPoint(x: ev.locationInWindow.x, y: cv.bounds.height - ev.locationInWindow.y)
+            let f = WaveGeometry.frame
+            guard f.contains(p) else { return ev }
+            let d = Desk.shared
+            let t = d.viewStart + Double((p.x - f.minX) / max(1, f.width)) * d.visible
+            if ev.modifierFlags.contains(.command) {
+                let dy = ev.scrollingDeltaY == 0 ? ev.scrollingDeltaX : ev.scrollingDeltaY
+                d.zoomBy(pow(1.012, Double(dy) * (ev.hasPreciseScrollingDeltas ? 1 : 8)), around: t); return nil
+            }
+            if d.zoom > 1.01 && abs(ev.scrollingDeltaX) > abs(ev.scrollingDeltaY) {
+                d.viewStart -= Double(ev.scrollingDeltaX) / Double(max(1, f.width)) * d.visible; d.clampView(); return nil
+            }
+            return ev
+        }
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { ev in
             if ev.modifierFlags.contains(.command) { return ev }
             if NSApp.keyWindow?.firstResponder is NSText { return ev }
@@ -82,6 +99,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             case 124: d.player.seek(d.player.time + 5); return nil
             case 126: d.jumpLine(-1); return nil
             case 125: d.jumpLine(1); return nil
+            case 34 where !ev.modifierFlags.contains(.option): d.markIn(); return nil      // I: in point at the playhead
+            case 31 where !ev.modifierFlags.contains(.option): d.markOut(); return nil     // O: out point
+            case 7 where ev.modifierFlags.contains(.option): d.clearRegion(); return nil    // Alt-X: clear in and out
+            case 37 where !ev.modifierFlags.contains(.option): d.loop.toggle(); return nil  // L: loop the region
             default: return ev
             }
         }

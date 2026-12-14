@@ -29,8 +29,14 @@ swiftc -O -swift-version 5 -target $TARGET -import-objc-header cef/bridge/CEFBri
 # 3. the helper executable
 clang++ -target $TARGET -std=c++20 -O2 -fno-rtti -DNDEBUG -I"$CEF_ROOT" \
   cef/bridge/process_helper.cc "$WRAP" -framework AppKit -o "$OUT/obj/helper"
-# 4. the icon
-swift tools/make_icon.swift "$OUT/icon_1024.png"
+# 4. the icon: Suno's own (Marko, 14.12.2026: "it should be the icon of Suno"), fetched here on the runner at build time so
+# the logo never sits in the repository; the drawn icon (tools/make_icon.swift) if suno.com does not answer
+if curl -sfL -A "Mozilla/5.0 (Macintosh)" -o "$OUT/suno_512.png" https://cdn-o.suno.com/favicon-512x512.png \
+   && sips -g pixelWidth "$OUT/suno_512.png" | grep -q 512; then
+  sips -z 1024 1024 "$OUT/suno_512.png" --out "$OUT/icon_1024.png" >/dev/null; echo "icon: Suno's own"
+else
+  swift tools/make_icon.swift "$OUT/icon_1024.png"; echo "icon: drawn (suno.com did not answer)"
+fi
 for s in 16 32 128 256 512; do
   sips -z $s $s "$OUT/icon_1024.png" --out "$OUT/AppIcon.iconset/icon_${s}x${s}.png" >/dev/null
   d=$((s * 2)); sips -z $d $d "$OUT/icon_1024.png" --out "$OUT/AppIcon.iconset/icon_${s}x${s}@2x.png" >/dev/null

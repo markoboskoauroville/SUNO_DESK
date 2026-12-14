@@ -30,7 +30,7 @@ struct MainView: View {
         }
         .id(store.id)
         .foregroundStyle(sk.ink)
-        .sheet(isPresented: $showMake) { MakeSheet(close: { showMake = false }) }
+        .sheet(isPresented: $showMake) { SendSheet(close: { showMake = false }) }
     }
 }
 
@@ -75,81 +75,123 @@ struct TopBar: View {
             .padding(.horizontal, 18).padding(.vertical, 5)
             .background(RoundedRectangle(cornerRadius: 7).fill(sk.well))
             .overlay(RoundedRectangle(cornerRadius: 7).stroke(sk.line))
+            if !desk.fromSuno.isEmpty {
+                Menu("New from Suno (\(desk.fromSuno.count))") {
+                    ForEach(desk.fromSuno, id: \.self) { f in Button(f.lastPathComponent) { desk.open(folder: f) } }
+                }.menuStyle(.borderlessButton).fixedSize().foregroundStyle(sk.accent)
+            }
             Spacer(minLength: 10)
-            ReferencePicker()
             Button { showMake = true } label: {
-                Text("MAKE SUNO SONG").font(sk.label(14)).tracking(1.5).foregroundStyle(sk.ink)
+                Text("SEND TO SUNO").font(sk.label(14)).tracking(1.5).foregroundStyle(sk.ink)
                     .padding(.horizontal, 22).padding(.vertical, 8)
                     .background(Capsule().fill(sk.well))
                     .overlay(Capsule().stroke(sk.accent, lineWidth: 1.5))
                     .shadow(color: sk.accent.opacity(0.45), radius: 8)
-            }.buttonStyle(.plain).help("Fill Suno with the reference's style and your edited lyrics; you confirm before anything is made")
+            }.buttonStyle(.plain).disabled(desk.lines.isEmpty || !desk.busy.isEmpty)
+             .help("Choose the reference song or a style; your lyrics (only the in/out region when one is marked) become a new Suno song")
             SkinButton()
         }
     }
 }
 
-/// the search box over his Suno songs: picks the REFERENCE (whose style the new song takes)
-struct ReferencePicker: View {
+// ---------------------------------------------------------------------------------------------------- Send to Suno
+/// Marko, 14.12.2026: "There should be a button Send to Suno, and then the search field opens and it asks me: choose the
+/// reference song or style. And then I choose and it's created magically in that style." His pick is his go for ONE song.
+struct SendSheet: View {
     @ObservedObject var desk = Desk.shared
     @ObservedObject var suno = SunoModel.shared
+    let close: () -> Void
     @State private var q = ""
-    @State private var open = false
+    @State private var title = ""
+    @State private var balance: String?
+    @State private var captcha = false
+    @State private var progress = ""
+    @State private var result = ""
+    @State private var sent = false
+    static let price = 10      // credits for one Create (two songs), Suno's price on 14.12.2026
+
     var hits: [LibrarySong] {
         let t = q.lowercased().trimmingCharacters(in: .whitespaces)
-        let all = desk.library
-        return t.isEmpty ? Array(all.prefix(60)) : all.filter { $0.title.lowercased().contains(t) || $0.style.lowercased().contains(t) }.prefix(60).map { $0 }
+        let all = desk.library.filter { !$0.style.isEmpty }
+        return t.isEmpty ? Array(all.prefix(80)) : all.filter { $0.title.lowercased().contains(t) || $0.style.lowercased().contains(t) }.prefix(80).map { $0 }
     }
+
     var body: some View {
         let sk = SkinStore.shared.skin
-        HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass").foregroundStyle(sk.dim)
-            TextField("Reference: search your Suno songs", text: $q, onCommit: { open = true })
-                .textFieldStyle(.plain).frame(width: 230)
-                .onChange(of: q) { _ in open = !q.isEmpty }
-            if let r = desk.reference {
-                Text(r.title).font(sk.value(11)).foregroundStyle(sk.accent).lineLimit(1).frame(maxWidth: 150)
+        let lyr = desk.regionLyricsText
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Choose the reference song or style").font(sk.label(20))
+            HStack(spacing: 14) {
+                Text(desk.hasRegion ? "Sending \(fmt(desk.regionLength)) of \(fmt(desk.player.duration))" : "Sending the whole song, \(fmt(desk.player.duration))")
+                    .foregroundStyle(sk.accent)
+                Text("\(lyr.split(separator: "\n").filter { !$0.hasPrefix("[") && !$0.isEmpty }.count) sung lines").foregroundStyle(sk.dim)
+                Spacer()
+                Text("Cost: \(Self.price) credits (one Create, two songs)").foregroundStyle(sk.ink)
+                Text(balance.map { "· you have \($0)" } ?? "· reading your balance…").foregroundStyle(sk.dim)
+            }.font(sk.value(12))
+            if captcha { Text("Suno shows a check in the pane: answer it there first.").font(sk.value(12)).foregroundStyle(sk.hot) }
+            HStack { Text("Title"); TextField("", text: $title).textFieldStyle(.roundedBorder) }
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").foregroundStyle(sk.dim)
+                TextField("Search your Suno songs by title or style, or type a style", text: $q).textFieldStyle(.plain)
+                Text("\(desk.library.count) songs").font(sk.value(10)).foregroundStyle(sk.dim)
+                Button(suno.busy.isEmpty ? "Read again" : suno.busy) { suno.readLibrary() }.disabled(!suno.busy.isEmpty)
+            }
+            .padding(8).background(RoundedRectangle(cornerRadius: 7).fill(sk.well)).overlay(RoundedRectangle(cornerRadius: 7).stroke(sk.line))
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if !q.trimmingCharacters(in: .whitespaces).isEmpty {
+                        pickRow(sk, head: "Use this style: \(q)", sub: "typed by you, no reference song", style: q, exclude: "")
+                    }
+                    ForEach(hits) { s in
+                        pickRow(sk, head: (s.title.isEmpty ? "(untitled)" : s.title) + "  ·  " + s.model, sub: s.style, style: s.style, exclude: s.exclude)
+                    }
+                    if hits.isEmpty && q.isEmpty {
+                        Text("No songs yet: sign in to Suno in the pane, then Read again.").font(.system(size: 12)).foregroundStyle(sk.dim).padding(12)
+                    }
+                }
+            }.frame(height: 300)
+            .disabled(sent || captcha)
+            if !progress.isEmpty { HStack { if result.isEmpty { ProgressView().controlSize(.small) }; Text(progress).font(sk.value(12)) } }
+            if !result.isEmpty { Text(result).font(sk.value(12)).foregroundStyle(sk.accent).fixedSize(horizontal: false, vertical: true) }
+            HStack {
+                Text("A click on a song or style makes ONE song in Suno (Create is pressed once, never repeated).")
+                    .font(.system(size: 11)).foregroundStyle(sk.dim)
+                Spacer()
+                Button(sent && result.isEmpty ? "Hide (Suno keeps working)" : "Close") { close() }.keyboardShortcut(.cancelAction)
             }
         }
-        .padding(.horizontal, 10).padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: 7).fill(sk.well))
-        .overlay(RoundedRectangle(cornerRadius: 7).stroke(sk.line))
-        .onTapGesture { open = true }
-        .popover(isPresented: $open, arrowEdge: .bottom) {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack {
-                    Text("\(desk.library.count) songs").font(sk.value(11)).foregroundStyle(sk.dim)
-                    Spacer()
-                    Button(suno.busy.isEmpty ? "Read my songs from Suno" : suno.busy) { suno.readLibrary() }
-                        .disabled(!suno.busy.isEmpty)
-                }.padding(8)
-                Divider()
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(hits) { s in
-                            Button {
-                                desk.reference = s; open = false; q = ""
-                                if let f = s.folder, f != desk.folder { desk.open(folder: f) }
-                            } label: {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    HStack {
-                                        Text(s.title.isEmpty ? "(untitled)" : s.title).font(sk.label(13)).foregroundStyle(sk.ink)
-                                        if s.folder != nil { Text("on the desk").font(sk.value(9)).foregroundStyle(sk.accent) }
-                                        Spacer()
-                                        Text(s.model).font(sk.value(10)).foregroundStyle(sk.dim)
-                                    }
-                                    Text(s.style).font(.system(size: 10)).foregroundStyle(sk.dim).lineLimit(1)
-                                }.padding(.horizontal, 10).padding(.vertical, 5).contentShape(Rectangle())
-                            }.buttonStyle(.plain)
-                        }
-                        if hits.isEmpty {
-                            Text(desk.library.isEmpty ? "No songs yet: sign in to Suno in the pane, then Read my songs." : "Nothing matches.")
-                                .font(.system(size: 12)).foregroundStyle(sk.dim).padding(12)
-                        }
-                    }
-                }.frame(width: 460, height: 380)
-            }
-            .background(sk.panelBottom)
+        .padding(22).frame(width: 680)
+        .onAppear {
+            title = desk.title
+            if desk.library.isEmpty { suno.readLibrary() }
+            suno.readCredits { d in balance = d["balance"] as? String; captcha = d["captcha"] as? Bool ?? false }
+        }
+    }
+
+    func pickRow(_ sk: Skin, head: String, sub: String, style: String, exclude: String) -> some View {
+        Button { go(style: style, exclude: exclude) } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(head).font(sk.label(13)).foregroundStyle(sk.ink).lineLimit(1)
+                Text(sub).font(.system(size: 10)).foregroundStyle(sk.dim).lineLimit(2)
+            }.padding(.horizontal, 10).padding(.vertical, 5).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+
+    func go(style: String, exclude: String) {
+        guard !sent else { return }          // one pick, one song
+        sent = true
+        desk.saveLyrics(quiet: true)
+        let words = desk.regionLyricsText
+        if desk.hasRegion {
+            do { let u = try desk.exportRegion(); desk.status = "Region cut: \(u.lastPathComponent)" } catch { desk.status = "Region not cut: \(error.localizedDescription)" }
+        }
+        desk.busy = "Sending to Suno…"
+        suno.send(lyrics: words, style: style, exclude: exclude, title: title.isEmpty ? desk.title : title, credits: Self.price,
+                  progress: { p in progress = p }) { ok, msg in
+            desk.busy = ""
+            result = msg; progress = ok ? "Done." : "Stopped."
+            if ok, let f = desk.fromSuno.last { desk.open(folder: f) }
         }
     }
 }
@@ -165,7 +207,10 @@ struct LyricsPane: View {
         let sk = SkinStore.shared.skin
         let cur = desk.currentLine(at: player.time)
         Panel(title: "Lyrics", trailing: AnyView(HStack(spacing: 12) {
+            if !desk.busy.isEmpty { ProgressView().controlSize(.small); Text(desk.busy).font(sk.value(11)).foregroundStyle(sk.accent) }
             if desk.editedCount > 0 { Text("\(desk.editedCount) lines changed").font(sk.value(11)).foregroundStyle(sk.accent) }
+            Button("Recognise Lyrics") { desk.recognise() }.disabled(!desk.busy.isEmpty || desk.audioURL == nil)
+                .help("Hear the song, organise it into verses and choruses, time every word (the old lyrics go to versions/)")
             Toggle("Follow", isOn: $follow).toggleStyle(.checkbox).font(sk.value(11))
             Button("Save") { desk.saveLyrics() }
         })) {
@@ -173,7 +218,7 @@ struct LyricsPane: View {
                 VStack(spacing: 8) {
                     Spacer()
                     Text("No lyrics for this song yet.").font(sk.label(16)).foregroundStyle(sk.dim)
-                    Text("Time them with tools/time_lyrics.py (Suno's own lyrics + word times from the vocal stem).").font(.system(size: 12)).foregroundStyle(sk.dim)
+                    Button("Recognise Lyrics") { desk.recognise() }.disabled(!desk.busy.isEmpty || desk.audioURL == nil)
                     Spacer()
                 }.frame(maxWidth: .infinity)
             } else {
@@ -213,12 +258,35 @@ struct LineRow: View {
     var body: some View {
         let sk = SkinStore.shared.skin
         let desk = Desk.shared
-        if line.tag {
+        if line.tag && editing == line.id {
+            TextField("", text: $draft, onCommit: { commit(); editing = nil })
+                .textFieldStyle(.plain).font(sk.label(13)).foregroundStyle(sk.accent).focused($focused)
+                .padding(4).frame(maxWidth: 260)
+                .background(RoundedRectangle(cornerRadius: 5).fill(sk.well))
+                .overlay(RoundedRectangle(cornerRadius: 5).stroke(sk.accent, lineWidth: 1))
+                .onAppear { draft = tagName(line.text); focused = true }
+                .onExitCommand { editing = nil }
+                .padding(.top, 14)
+        } else if line.tag {
             Text(tagName(line.text).uppercased())
                 .font(sk.label(12)).tracking(0.5).foregroundStyle(sk.accent.opacity(0.75))
                 .padding(.top, 14).padding(.bottom, 2)
-                .help(line.text)
+                .help("\(line.text) · double-click: rename · right-click: section menu")
+                .contentShape(Rectangle())
+                .onTapGesture(count: 2) { editing = line.id }
                 .onTapGesture { if let s = line.start { desk.player.seek(s) } }
+                .contextMenu {
+                    Button("Rename Section") { editing = line.id }
+                    Menu("Call It") {
+                        ForEach(["Intro", "Verse 1", "Verse 2", "Verse 3", "Pre-Chorus", "Chorus", "Bridge", "Outro"], id: \.self) { n in
+                            Button(n) { desk.edit(line.id, n) }
+                        }
+                    }
+                    Button("Move Section Start Up") { desk.moveLine(line.id, -1) }
+                    Button("Move Section Start Down") { desk.moveLine(line.id, 1) }
+                    Divider()
+                    Button("Remove Section (keep its lines)") { desk.deleteLine(line.id) }
+                }
         } else if editing == line.id {
             VStack(alignment: .leading, spacing: 2) {
                 TextField("", text: $draft, onCommit: { commit(); editing = nil })
@@ -248,6 +316,9 @@ struct LineRow: View {
                 Button("Suggest Other Lines…") { suggest = true }
                 Button("Play From Here") { if let s = line.start { desk.player.seek(max(0, s - 0.1)); desk.player.play() } }
                 Button("Insert Line After") { desk.insertLine(after: line.id) }
+                Button("Move Line Up") { desk.moveLine(line.id, -1) }
+                Button("Move Line Down") { desk.moveLine(line.id, 1) }
+                Button("New Section Starts Here") { desk.insertSection(before: line.id) }
                 if line.edited { Button("Back to Suno's Words") { desk.revertLine(line.id) } }
                 Divider()
                 Button("Delete Line") { desk.deleteLine(line.id) }
@@ -299,25 +370,87 @@ struct PlayerPane: View {
     @ObservedObject var player = Desk.shared.player
     var body: some View {
         let sk = SkinStore.shared.skin
-        Panel(title: "Player", trailing: AnyView(Text(desk.sectionsNote).font(sk.value(11)).foregroundStyle(desk.sections.isEmpty ? sk.hot : sk.dim))) {
+        Panel(title: "Player", trailing: AnyView(HStack(spacing: 10) {
+            if desk.hasRegion {
+                Text("In \(fmt(desk.regionIn))  /  Out \(fmt(desk.regionOut))  /  \(fmt(desk.regionLength))")
+                    .font(sk.value(12)).foregroundStyle(sk.accent).monospacedDigit()
+                Button("Clear") { desk.clearRegion() }.buttonStyle(.borderless).help("Clear in and out (Alt-X)")
+            } else {
+                Text("I / O: mark in and out").font(sk.value(11)).foregroundStyle(sk.dim)
+            }
+            Text(desk.sectionsNote).font(sk.value(11)).foregroundStyle(desk.sections.isEmpty ? sk.dim.opacity(0.6) : sk.dim).lineLimit(1)
+        })) {
             WaveformView().frame(maxWidth: .infinity, maxHeight: .infinity)
-            HStack(spacing: 14) {
+            if desk.zoom > 1.01 { ZoomBar().frame(height: 8) }
+            HStack(spacing: 12) {
                 RoundButton(symbol: "backward.end.fill", size: 30) { desk.jumpLine(-1) }.help("Previous line (↑)")
                 RoundButton(symbol: player.playing ? "pause.fill" : "play.fill", size: 40, lit: player.playing) { player.toggle() }
                     .help("Play / pause (Space)")
                 RoundButton(symbol: "forward.end.fill", size: 30) { desk.jumpLine(1) }.help("Next line (↓)")
                 Text("\(fmt(player.time))  /  \(fmt(player.duration))").font(sk.value(16)).foregroundStyle(sk.accent).monospacedDigit()
+                Button("In") { desk.markIn() }.help("In point at the playhead (I)")
+                Button("Out") { desk.markOut() }.help("Out point at the playhead (O)")
+                Toggle("Loop", isOn: $desk.loop).toggleStyle(.button).disabled(!desk.hasRegion).help("Play only the region, round and round (L)")
                 Spacer()
                 if !desk.status.isEmpty { Text(desk.status).font(sk.value(11)).foregroundStyle(sk.dim).lineLimit(1) }
                 Spacer()
+                Button { desk.zoomBy(1 / 1.6, around: nil) } label: { Image(systemName: "minus.magnifyingglass") }.help("Zoom out (⌘-scroll, pinch)")
+                Button { desk.zoomBy(1.6, around: nil) } label: { Image(systemName: "plus.magnifyingglass") }.help("Zoom in (⌘-scroll, pinch)")
+                Button("Fit") { desk.zoomToSelection() }.help(desk.hasRegion ? "Zoom to the in/out region" : "The whole song")
                 Image(systemName: "speaker.wave.2.fill").foregroundStyle(sk.dim)
                 Slider(value: Binding(get: { Double(player.volume) }, set: { player.volume = Float($0) }), in: 0...1)
-                    .frame(width: 120).tint(sk.accent)
-                Text("\(Int(player.volume * 100))").font(sk.value(12)).foregroundStyle(sk.accent).frame(width: 30)
+                    .frame(width: 90).tint(sk.accent)
             }
         }
     }
 }
+
+/// the scroll bar under a zoomed waveform: the thumb is the part on screen, drag it to move
+struct ZoomBar: View {
+    @ObservedObject var desk = Desk.shared
+    var body: some View {
+        let sk = SkinStore.shared.skin
+        GeometryReader { g in
+            let dur = max(desk.player.duration, 1), vis = desk.visible
+            let tw = max(20, g.size.width * CGFloat(vis / dur)), x = (g.size.width - tw) * CGFloat(desk.viewStart / max(0.001, dur - vis))
+            ZStack(alignment: .leading) {
+                Capsule().fill(sk.well)
+                Capsule().fill(sk.accent.opacity(0.6)).frame(width: tw).offset(x: x.isFinite ? x : 0)
+            }
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0).onChanged { v in
+                let f = Double(max(0, min(1, (v.location.x - tw / 2) / max(1, g.size.width - tw))))
+                desk.viewStart = f * max(0, dur - vis)
+            })
+        }
+    }
+}
+
+extension Desk {
+    var visible: Double { max(1, player.duration) / max(1, zoom) }
+    var viewEnd: Double { viewStart + visible }
+    func clampView() { viewStart = max(0, min(viewStart, max(1, player.duration) - visible)) }
+    func zoomBy(_ f: Double, around t: Double?) {
+        let c = t ?? (player.time >= viewStart && player.time <= viewEnd ? player.time : viewStart + visible / 2)
+        let frac = (c - viewStart) / visible
+        zoom = max(1, min(400, zoom * f))
+        viewStart = c - frac * visible; clampView()
+    }
+    func zoomToSelection() {
+        guard hasRegion, regionLength > 0.2 else { zoom = 1; viewStart = 0; return }
+        let pad = regionLength * 0.05
+        zoom = max(1, min(400, max(1, player.duration) / (regionLength + 2 * pad)))
+        viewStart = regionIn - pad; clampView()
+    }
+    /// keep the playhead on screen while playing zoomed in
+    func follow(_ t: Double) {
+        guard zoom > 1.01, t < viewStart || t > viewEnd else { return }
+        viewStart = t - visible * 0.1; clampView()
+    }
+}
+
+/// where the waveform sits in its window (for ⌘-scroll from the app's event monitor)
+final class WaveGeometry { static var frame: CGRect = .zero; static var width: CGFloat = 1 }
 
 struct RoundButton: View {
     let symbol: String
@@ -356,20 +489,25 @@ struct WaveformView: View {
         return sectionColors[k] ?? sectionColors.first { k.hasPrefix($0.key) }?.value ?? Color(white: 0.55)
     }
 
+    @State private var dragging: Int = 0          // 0 seek, 1 in marker, 2 out marker
+    @State private var pinch: Double = 1
+
     var body: some View {
         let sk = SkinStore.shared.skin
         GeometryReader { g in
             let w = g.size.width, h = g.size.height
             let dur = max(player.duration, 1)
+            let v0 = desk.viewStart, vis = desk.visible
+            let X: (Double) -> CGFloat = { t in CGFloat((t - v0) / vis) * w }
             ZStack(alignment: .topLeading) {
                 RoundedRectangle(cornerRadius: 6).fill(sk.well)
                 Canvas { ctx, size in
                     let laneTop: CGFloat = 18, laneBottom: CGFloat = 30
                     let waveH = size.height - laneTop - laneBottom
                     let mid = laneTop + waveH / 2
-                    // djay's sections: coloured bands behind the wave, names on top
-                    for s in desk.sections {
-                        let x0 = CGFloat(s.start / dur) * size.width, x1 = CGFloat(s.end / dur) * size.width
+                    // the sections: coloured bands behind the wave, names on top
+                    for s in desk.sections where s.end >= v0 && s.start <= v0 + vis {
+                        let x0 = max(0, X(s.start)), x1 = min(size.width, X(s.end))
                         let c = Self.color(s.name)
                         ctx.fill(Path(CGRect(x: x0, y: laneTop, width: max(1, x1 - x0), height: waveH)), with: .color(c.opacity(0.13)))
                         ctx.fill(Path(CGRect(x: x0, y: 0, width: max(1, x1 - x0 - 1), height: 15)), with: .color(c.opacity(0.55)))
@@ -385,14 +523,21 @@ struct WaveformView: View {
                             }
                         }
                     }
+                    // the in/out region, shaded; outside it dimmed
+                    if desk.hasRegion {
+                        let a = X(desk.regionIn), b = X(desk.regionOut)
+                        ctx.fill(Path(CGRect(x: a, y: 0, width: max(1, b - a), height: size.height - 14)), with: .color(sk.accent.opacity(0.10)))
+                        ctx.fill(Path(CGRect(x: 0, y: 0, width: max(0, a), height: size.height - 14)), with: .color(Color.black.opacity(0.35)))
+                        ctx.fill(Path(CGRect(x: b, y: 0, width: max(0, size.width - b), height: size.height - 14)), with: .color(Color.black.opacity(0.35)))
+                    }
                     // the wave
                     let peaks = desk.peaks
                     if !peaks.isEmpty {
                         let cols = Int(size.width)
-                        let playedX = CGFloat(player.time / dur) * size.width
+                        let playedX = X(player.time)
                         var playedPath = Path(), restPath = Path()
                         for x in 0..<cols {
-                            let t0 = Double(x) / Double(cols) * dur, t1 = Double(x + 1) / Double(cols) * dur
+                            let t0 = v0 + Double(x) / Double(cols) * vis, t1 = v0 + Double(x + 1) / Double(cols) * vis
                             let i0 = max(0, min(peaks.count - 1, Int(t0 * desk.peaksPerSecond)))
                             let i1 = max(i0 + 1, min(peaks.count, Int(t1 * desk.peaksPerSecond)))
                             var m: Float = 0
@@ -406,15 +551,15 @@ struct WaveformView: View {
                     }
                     // the lyric lines: thin ticks at their start under the wave
                     for l in desk.lines where !l.tag {
-                        guard let s = l.start else { continue }
-                        let x = CGFloat(s / dur) * size.width
-                        ctx.fill(Path(CGRect(x: x, y: laneTop + waveH - 6, width: 1, height: 6)), with: .color(sk.ink.opacity(0.35)))
+                        guard let s = l.start, s >= v0, s <= v0 + vis else { continue }
+                        ctx.fill(Path(CGRect(x: X(s), y: laneTop + waveH - 6, width: 1, height: 6)), with: .color(sk.ink.opacity(0.35)))
                     }
-                    // Suno's section tags (from the lyrics), grey lane
+                    // the section tags of the lyrics, grey lane
                     let tags = desk.tagLane
                     for (i, t) in tags.enumerated() {
-                        let x0 = CGFloat(t.start / dur) * size.width
-                        let x1 = i + 1 < tags.count ? CGFloat(tags[i + 1].start / dur) * size.width : size.width
+                        let x0 = max(0, X(t.start))
+                        let x1 = min(size.width, i + 1 < tags.count ? X(tags[i + 1].start) : X(dur))
+                        guard x1 > 0, x0 < size.width else { continue }
                         ctx.fill(Path(CGRect(x: x0, y: size.height - laneBottom + 2, width: max(1, x1 - x0 - 1), height: 12)),
                                  with: .color(Color.white.opacity(0.07)))
                         if x1 - x0 > 20 {
@@ -427,17 +572,30 @@ struct WaveformView: View {
                         }
                     }
                     // time scale
-                    let step: Double = dur > 240 ? 30 : 15
-                    var t = 0.0
-                    while t <= dur {
-                        let x = CGFloat(t / dur) * size.width
-                        ctx.fill(Path(CGRect(x: x, y: size.height - 14, width: 1, height: 4)), with: .color(sk.dim.opacity(0.6)))
-                        ctx.draw(Text(fmt(t)).font(.system(size: 8.5, design: .monospaced)).foregroundColor(sk.dim.opacity(0.8)),
-                                 at: CGPoint(x: x + 2, y: size.height - 5), anchor: .leading)
+                    let steps: [Double] = [0.5, 1, 2, 5, 10, 15, 30, 60]
+                    let step = steps.first { vis / $0 <= 12 } ?? 60
+                    var t = (v0 / step).rounded(.down) * step
+                    while t <= v0 + vis {
+                        let x = X(t)
+                        if x >= 0 {
+                            ctx.fill(Path(CGRect(x: x, y: size.height - 14, width: 1, height: 4)), with: .color(sk.dim.opacity(0.6)))
+                            let label = step < 1 ? String(format: "%@.%d", fmt(t), Int((t * 10).truncatingRemainder(dividingBy: 10))) : fmt(t)
+                            ctx.draw(Text(label).font(.system(size: 8.5, design: .monospaced)).foregroundColor(sk.dim.opacity(0.8)),
+                                     at: CGPoint(x: x + 2, y: size.height - 5), anchor: .leading)
+                        }
                         t += step
                     }
+                    // in and out markers with their flags
+                    for (tt, name) in [(desk.inPoint, "IN"), (desk.outPoint, "OUT")] {
+                        guard let tt else { continue }
+                        let x = X(tt)
+                        ctx.fill(Path(CGRect(x: x - 1, y: 0, width: 2, height: size.height - 14)), with: .color(.white))
+                        let flag = CGRect(x: name == "IN" ? x : x - 26, y: laneTop, width: 26, height: 13)
+                        ctx.fill(Path(roundedRect: flag, cornerRadius: 3), with: .color(.white))
+                        ctx.draw(Text(name).font(.system(size: 8.5, weight: .heavy)).foregroundColor(.black), at: CGPoint(x: flag.midX, y: flag.midY))
+                    }
                     // the position
-                    let px = CGFloat(player.time / dur) * size.width
+                    let px = X(player.time)
                     ctx.fill(Path(CGRect(x: px - 0.75, y: 0, width: 1.5, height: size.height - 14)), with: .color(sk.accent))
                     ctx.fill(Path(ellipseIn: CGRect(x: px - 4, y: laneTop - 4, width: 8, height: 8)), with: .color(sk.accent))
                 }
@@ -446,9 +604,26 @@ struct WaveformView: View {
                 }
             }
             .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 0).onChanged { v in
-                player.seek(Double(max(0, min(1, v.location.x / w))) * dur)
-            })
+            .gesture(DragGesture(minimumDistance: 0)
+                .onChanged { v in
+                    let t = v0 + Double(max(0, min(1, v.location.x / w))) * vis
+                    if v.translation == .zero || dragging == 0 && abs(v.translation.width) < 0.5 {
+                        let near: (Double?) -> Bool = { p in p.map { abs(X($0) - v.startLocation.x) < 7 } ?? false }
+                        dragging = near(desk.inPoint) ? 1 : (near(desk.outPoint) ? 2 : 0)
+                    }
+                    switch dragging {
+                    case 1: desk.inPoint = min(t, (desk.outPoint ?? dur) - 0.1); desk.syncLoop()
+                    case 2: desk.outPoint = max(t, (desk.inPoint ?? 0) + 0.1); desk.syncLoop()
+                    default: player.seek(min(dur, t))
+                    }
+                }
+                .onEnded { _ in dragging = 0 })
+            .simultaneousGesture(MagnificationGesture()
+                .onChanged { m in desk.zoomBy(Double(m) / pinch, around: nil); pinch = Double(m) }
+                .onEnded { _ in pinch = 1 })
+            .background(GeometryReader { gg in Color.clear.onAppear { WaveGeometry.frame = gg.frame(in: .global) }
+                .onChange(of: gg.frame(in: .global)) { f in WaveGeometry.frame = f } })
+            .onChange(of: player.time) { t in if player.playing { desk.follow(t) } }
         }
     }
 }
@@ -478,66 +653,3 @@ struct SunoSide: View {
     }
 }
 
-// ---------------------------------------------------------------------------------------------------- the confirmation
-struct MakeSheet: View {
-    @ObservedObject var desk = Desk.shared
-    let close: () -> Void
-    enum Mode: String { case keep, newSong }
-    @State private var mode: Mode = .keep
-    @State private var title = ""
-    @State private var result = ""
-    @State private var filled = false
-
-    var body: some View {
-        let sk = SkinStore.shared.skin
-        let ref = desk.reference
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Make Suno Song").font(sk.label(22))
-            if let r = ref {
-                Text("Reference: \(r.title)  ·  \(r.model)").font(sk.value(12)).foregroundStyle(sk.accent)
-                Text(r.style).font(.system(size: 11)).foregroundStyle(sk.dim).lineLimit(3)
-            } else {
-                Text("No reference chosen: pick one in the search box at the top.").foregroundStyle(sk.hot)
-            }
-            Picker("", selection: $mode) {
-                Text("Keep the music: Suno's Edit Lyrics on the reference (same melody, voice and arrangement, new words)").tag(Mode.keep)
-                Text("New song, same style: the reference's style and exclude, your words, a new melody").tag(Mode.newSong)
-            }.pickerStyle(.radioGroup).labelsHidden()
-            HStack { Text("Title"); TextField("", text: $title).textFieldStyle(.roundedBorder) }
-            Text("\(desk.editedCount) lines changed  ·  \(desk.lines.filter { !$0.tag }.count) sung lines").font(sk.value(12)).foregroundStyle(sk.dim)
-            Text(mode == .keep
-                 ? "The desk opens the reference song in the Suno pane and puts your lyrics on the clipboard. In Suno press Edit Lyrics, paste, and Suno shows its own cost before you confirm there."
-                 : "The desk fills Suno's Create form (style, exclude, title, your lyrics). It never presses Create: Suno shows the credits on its button, and you press Create yourself in the pane.")
-                .font(.system(size: 12)).foregroundStyle(sk.dim).fixedSize(horizontal: false, vertical: true)
-            if !result.isEmpty { Text(result).font(.system(size: 11, design: .monospaced)).foregroundStyle(sk.accent).lineLimit(5) }
-            HStack {
-                Spacer()
-                Button("Cancel") { close() }.keyboardShortcut(.cancelAction)
-                Button(filled ? "Done" : (mode == .keep ? "Open in Suno" : "Fill Suno")) { filled ? close() : go() }
-                    .keyboardShortcut(.defaultAction).disabled(ref == nil)
-            }
-        }
-        .padding(22).frame(width: 600)
-        .onAppear {
-            title = "\(ref?.title ?? desk.title) (new words)"
-            mode = (ref?.fromSuno ?? false) ? .keep : .newSong
-        }
-    }
-
-    func go() {
-        guard let r = desk.reference else { return }
-        desk.saveLyrics(quiet: true)
-        let words = desk.lyricsText
-        let suno = SunoModel.shared
-        if mode == .keep {
-            NSPasteboard.general.clearContents(); NSPasteboard.general.setString(words, forType: .string)
-            if r.fromSuno, !r.id.hasPrefix("/") { suno.pane.load(URL(string: "https://suno.com/song/\(r.id)")!) }
-            result = "Lyrics on the clipboard (\(words.count) characters). In the pane: Edit Lyrics, paste, confirm in Suno."
-            filled = true
-        } else {
-            suno.fill(lyrics: words, style: r.style, exclude: r.exclude, title: title) { s in
-                result = s; filled = !s.contains("\"error\"")
-            }
-        }
-    }
-}
