@@ -63,7 +63,7 @@ struct TopBar: View {
     var body: some View {
         let sk = SkinStore.shared.skin
         HStack(spacing: 14) {
-            Text("Suno Groq Desk").font(sk.label(20)).foregroundStyle(sk.ink)
+            Text("Suno Desk").font(sk.label(20)).foregroundStyle(sk.ink)
             Text("v\(VERSION)").font(sk.value(11)).foregroundStyle(sk.dim)
             Spacer(minLength: 10)
             VStack(spacing: 1) {
@@ -173,7 +173,7 @@ struct LyricsPane: View {
                 VStack(spacing: 8) {
                     Spacer()
                     Text("No lyrics for this song yet.").font(sk.label(16)).foregroundStyle(sk.dim)
-                    Text("Time them with tools/time_lyrics.py (Suno's own lyrics + Groq word times).").font(.system(size: 12)).foregroundStyle(sk.dim)
+                    Text("Time them with tools/time_lyrics.py (Suno's own lyrics + word times from the vocal stem).").font(.system(size: 12)).foregroundStyle(sk.dim)
                     Spacer()
                 }.frame(maxWidth: .infinity)
             } else {
@@ -207,6 +207,7 @@ struct LineRow: View {
     let time: Double
     @Binding var editing: UUID?
     @State private var draft = ""
+    @State private var suggest = false
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -244,13 +245,15 @@ struct LineRow: View {
             .onTapGesture { if let s = line.start { desk.player.seek(max(0, s - 0.1)) } }
             .contextMenu {
                 Button("Edit Line") { editing = line.id }
+                Button("Suggest Other Lines…") { suggest = true }
                 Button("Play From Here") { if let s = line.start { desk.player.seek(max(0, s - 0.1)); desk.player.play() } }
                 Button("Insert Line After") { desk.insertLine(after: line.id) }
                 if line.edited { Button("Back to Suno's Words") { desk.revertLine(line.id) } }
                 Divider()
                 Button("Delete Line") { desk.deleteLine(line.id) }
             }
-            .help(line.start.map { "\(fmt($0)) · click: jump · double-click: edit" } ?? "double-click: edit")
+            .help(line.start.map { "\(fmt($0)) · click: jump · double-click: edit · right-click: suggest" } ?? "double-click: edit")
+            .popover(isPresented: $suggest, arrowEdge: .trailing) { SuggestView(line: line, close: { suggest = false }) }
         }
     }
 

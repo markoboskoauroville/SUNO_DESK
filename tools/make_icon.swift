@@ -1,5 +1,5 @@
-// make_icon.swift: the icon of Suno Groq Desk, drawn in code, run by build.sh on GitHub (never on the Mac).
-// MANTRA_MANIFEST six-letter-icon.md: six white letters SUN / DSK (SUNo groq DeSK), SF Pro Rounded Black, over one element,
+// make_icon.swift: the icon of Suno Desk, drawn in code, run by build.sh on GitHub (never on the Mac).
+// MANTRA_MANIFEST six-letter-icon.md: six white letters SUN / DSK (SUNo DeSK), SF Pro Rounded Black, over one element,
 // a waveform, white at 46 %, on the black tile of the unpromoted
 // apps (DEFAULT LOOK, #000000), Apple's 824/1024 tile with a soft vertical gradient.
 // Usage: swift tools/make_icon.swift <out.png>

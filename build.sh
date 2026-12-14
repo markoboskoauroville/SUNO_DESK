@@ -1,13 +1,13 @@
 #!/bin/sh
-# Suno Groq Desk: built ONLY by GitHub Actions (.github/workflows/build.yml, MANTRA_MANIFEST compile-on-github.md).
+# Suno Desk: built ONLY by GitHub Actions (.github/workflows/build.yml, MANTRA_MANIFEST compile-on-github.md).
 # Never run on the Mac. The Mac installs the release (TAKEOVER.md, Install).
 # v2: the embedded Chromium (CEF). CEF_ROOT = the CEF distribution with build/libcef_dll_wrapper (cef/fetch_cef.sh on the
 # runner). Bundle and signing as cef/build_cef_app.sh (the lab that proved it, 14.12.2026).
 set -e
 cd "$(dirname "$0")"
 : "${CEF_ROOT:?CEF_ROOT not set}"
-APP_NAME="Suno Groq Desk"
-BUNDLE_ID="community.auroville.sunogroqdesk.mac"
+APP_NAME="Suno Desk"
+BUNDLE_ID="community.auroville.sunodesk.mac"
 S="${SIGN:-Mantra Apps}"
 V=$(sed -n 's/^let VERSION = \([0-9]*\)/\1/p' app/App.swift)
 TARGET=arm64-apple-macos12.0

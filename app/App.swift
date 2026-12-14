@@ -1,13 +1,13 @@
-// Suno Groq Desk (Mac, Swift): Marko's desk for fixing a song's lyrics while it plays and making the new Suno song from it
+// Suno Desk (Mac, Swift): Marko's desk for fixing a song's lyrics while it plays and making the new Suno song from it
 // (Marko, 14.12.2026: "I have the song down there in the player, I see the waveform ... the text is highlighted as in a
 // karaoke player ... then I can edit the text and then I can send it to Suno"). One window: the lyrics in the middle,
 // karaoke-style; the player with djay's waveform and sections at the bottom; his Suno at the side; one big button.
-// Compiled only by GitHub Actions (public repo SUNO_GROQ_DESK); the private repo SUNO_GROQ_DESK_PRIVATE keeps everything.
+// Compiled only by GitHub Actions (public repo SUNO_DESK); the private repo SUNO_DESK_PRIVATE keeps everything.
 import AppKit
 import SwiftUI
 
-let VERSION = 2
-let APP_NAME = "Suno Groq Desk"
+let VERSION = 3
+let APP_NAME = "Suno Desk"
 
 // Started from main.swift (the embedded Chromium needs its own start and message loop).
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
@@ -23,7 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.appearance = NSAppearance(named: .darkAqua)
         window.backgroundColor = SkinStore.shared.skin.windowNSColor
         window.contentView = NSHostingView(rootView: MainView())
-        window.delegate = self; window.setFrameAutosaveName("SunoGroqDeskMain"); window.center(); window.makeKeyAndOrderFront(nil)
+        window.delegate = self; window.setFrameAutosaveName("SunoDeskMain"); window.center(); window.makeKeyAndOrderFront(nil)
         buildMenu()
         NSApp.activate(ignoringOtherApps: true)
         enforceOneTitle()

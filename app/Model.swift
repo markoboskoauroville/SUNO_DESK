@@ -1,6 +1,6 @@
 // Model.swift: the song on the desk (folder, audio, djay's analysis, the timed lyrics), the player, the edits.
 //
-// A song folder (~/Music/Suno Groq Desk/<title> (<id8>)/) holds:
+// A song folder (~/Music/Suno Desk/<title> (<id8>)/) holds:
 //   song.json           title, artist, audio (absolute path), vocals, suno_id, style, exclude, model, duration
 //   lyrics.json         Suno's own lyrics with times: lines [{text, tag, start, end, words:[{w,start,end}]}] (tools/time_lyrics.py)
 //   lyrics.edited.json  Marko's edited lyrics (written by this app on every change, a copy in versions/ on Save)
@@ -140,7 +140,7 @@ final class Desk: ObservableObject {
     @Published var dirty = false
     private var bag: Set<AnyCancellable> = []
 
-    static let home = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Music/Suno Groq Desk")
+    static let home = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Music/Suno Desk")
 
     init() { player.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &bag) }
 
@@ -352,7 +352,7 @@ final class Desk: ObservableObject {
         library = out
     }
 
-    /// clips read from Suno's own feed in the Suno pane (signed in): kept in ~/Music/Suno Groq Desk/library.json
+    /// clips read from Suno's own feed in the Suno pane (signed in): kept in ~/Music/Suno Desk/library.json
     func storeLibrary(_ clips: [[String: Any]]) {
         let d: [String: Any] = ["read": ISO8601DateFormatter().string(from: Date()), "clips": clips]
         if let data = try? JSONSerialization.data(withJSONObject: d, options: [.prettyPrinted]) {

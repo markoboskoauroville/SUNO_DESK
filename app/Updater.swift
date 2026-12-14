@@ -12,7 +12,7 @@ import AppKit
 
 enum Updater {
     struct Config {
-        static let repo = "markoboskoauroville/SUNO_GROQ_DESK"
+        static let repo = "markoboskoauroville/SUNO_DESK"
         static let asset = "app.zip"
         static let sign = "Mantra Apps"
     }

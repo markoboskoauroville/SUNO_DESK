@@ -1,4 +1,4 @@
-# Suno Groq Desk (from MANTRA_MANIFEST workflows/mac-swift.yml + the CEF lab's steps): CEF downloaded and libcef_dll_wrapper built ON THE RUNNER (cached by CEF version),
+# Suno Desk (from MANTRA_MANIFEST workflows/mac-swift.yml + the CEF lab's steps): CEF downloaded and libcef_dll_wrapper built ON THE RUNNER (cached by CEF version),
 # then the Swift app + ObjC++ bridge + helpers, ad-hoc signed, released as vN (Latest).
 name: build
 on:
@@ -8,7 +8,7 @@ on:
 permissions:
   contents: write
 env:
-  APP: "Suno Groq Desk"
+  APP: "Suno Desk"
   VERSION_FILE: app/App.swift
 jobs:
   build:
