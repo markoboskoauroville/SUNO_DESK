@@ -11,7 +11,11 @@ import AVFoundation
 import Combine
 import UniformTypeIdentifiers
 
-struct Word { var w: String; var start: Double; var end: Double }
+struct Word {
+    var w: String; var start: Double; var end: Double
+    var alts: [String] = []        // what else it may be (Recognise, or by hand); the drop-down under an unsure word
+    var unsure = false             // not yet checked by Marko's ear: dotted gold underline
+}
 
 struct LyricLine: Identifiable {
     let id = UUID()
@@ -39,7 +43,11 @@ struct LyricLine: Identifiable {
 
     func json() -> [String: Any] {
         var d: [String: Any] = ["text": text, "tag": tag, "original": original,
-                                "words": words.map { ["w": $0.w, "start": $0.start, "end": $0.end] }]
+                                "words": words.map { w -> [String: Any] in
+                                    var d: [String: Any] = ["w": w.w, "start": w.start, "end": w.end]
+                                    if !w.alts.isEmpty { d["alts"] = w.alts }
+                                    if w.unsure { d["unsure"] = true }
+                                    return d }]
         d["start"] = start ?? NSNull(); d["end"] = end ?? NSNull()
         return d
     }
@@ -48,7 +56,7 @@ struct LyricLine: Identifiable {
         let text = d["text"] as? String ?? ""
         let words = (d["words"] as? [[String: Any]] ?? []).compactMap { w -> Word? in
             guard let s = SongAnalysis.num(w["start"]), let e = SongAnalysis.num(w["end"]) else { return nil }
-            return Word(w: w["w"] as? String ?? "", start: s, end: e)
+            return Word(w: w["w"] as? String ?? "", start: s, end: e, alts: w["alts"] as? [String] ?? [], unsure: w["unsure"] as? Bool ?? false)
         }
         return LyricLine(text: text, tag: d["tag"] as? Bool ?? text.hasPrefix("["), start: SongAnalysis.num(d["start"]),
                          end: SongAnalysis.num(d["end"]), words: words, original: d["original"] as? String ?? text)
@@ -230,6 +238,27 @@ final class Desk: ObservableObject {
     }
 
     // ------------------------------------------------------------------ waveform
+    // ------------------------------------------------------------------ unsure words (Marko, 14.12.2026: "if it's unsure, give
+    // different options ... in unsure word, I should have drop-down menu to choose from options which are possible")
+    var unsureCount: Int { lines.reduce(0) { $0 + $1.words.filter { $0.unsure }.count } }
+    /// the word becomes the one he picked; the line keeps its timing, the mark goes
+    func pickWord(_ id: UUID, _ k: Int, _ word: String) {
+        guard let i = lines.firstIndex(where: { $0.id == id }), k < lines[i].words.count else { return }
+        let w = word.trimmingCharacters(in: .whitespaces)
+        guard !w.isEmpty else { return }
+        lines[i].words[k].w = w
+        lines[i].words[k].unsure = false
+        if !lines[i].words[k].alts.contains(w) { lines[i].words[k].alts.append(w) }
+        lines[i].text = lines[i].words.map { $0.w }.joined(separator: " ")
+        dirty = true; autosave()
+    }
+    /// the next unsure word after the playhead (round to the start): the player goes there, the lyrics follow
+    func nextUnsure() {
+        let all = lines.flatMap { l in l.words.filter { $0.unsure }.map { $0.start } }.sorted()
+        guard let t = all.first(where: { $0 > player.time + 0.6 }) ?? all.first else { status = "No unsure words left"; return }
+        player.seek(max(0, t - 0.5))
+    }
+
     func reloadWave() { if let a = audioURL { loadWave(a) } }
     private func loadWave(_ url: URL) {
         if let a = analysis {
@@ -334,9 +363,18 @@ final class Desk: ObservableObject {
                 let wav = try Recognise.speechWav(vox)
                 defer { try? FileManager.default.removeItem(at: wav) }
                 let heard = try Recognise.hear(wav, language: nil)
+                DispatchQueue.main.async { self.busy = "Listening again, piece by piece…" }
+                var second: [Recognise.Heard] = []
+                for (u, off) in (try? Recognise.pieces(wav)) ?? [] {
+                    if let h = try? Recognise.hear(u, language: nil, offset: off) { second += h.words }
+                    try? FileManager.default.removeItem(at: u)
+                }
                 DispatchQueue.main.async { self.busy = "Organising verses and choruses…" }
                 let text = try Recognise.organise(heard.text)
-                let timed = Recognise.time(text, heard.words)
+                var timed = Recognise.time(text, heard.words)
+                Recognise.flagUnsure(&timed, first: heard.words, second: second, segs: heard.segs)
+                DispatchQueue.main.async { self.busy = "Finding the options for unsure words…" }
+                try? Recognise.alternatives(&timed)
                 DispatchQueue.main.async {
                     self.lines = timed; self.dirty = true
                     let d: [String: Any] = ["source": "recognised in \(APP_NAME) v\(VERSION)", "timing": "free ring whisper-large-v3 word times",
@@ -347,7 +385,7 @@ final class Desk: ObservableObject {
                     try? FileManager.default.removeItem(at: f.appendingPathComponent("lyrics.edited.json"))
                     self.noteDiskState()
                     self.dirty = false
-                    self.busy = ""; self.status = "Lyrics recognised: \(timed.filter { !$0.tag }.count) lines in \(timed.filter { $0.tag }.count) sections"
+                    self.busy = ""; self.status = "Lyrics recognised: \(timed.filter { !$0.tag }.count) lines in \(timed.filter { $0.tag }.count) sections, \(self.unsureCount) unsure words"
                 }
             } catch {
                 DispatchQueue.main.async { self.busy = ""; self.status = "Recognising failed: \(error.localizedDescription)" }

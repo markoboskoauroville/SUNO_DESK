@@ -180,6 +180,13 @@ struct SendSheet: View {
 
     func go(style: String, exclude: String) {
         guard !sent else { return }          // one pick, one song
+        let n = desk.unsureCount
+        if n > 0 {
+            let a = NSAlert(); a.messageText = "\(n) word\(n == 1 ? "" : "s") not checked. Send anyway?"
+            a.informativeText = "They are underlined in gold in the lyrics; a click shows the options."
+            a.addButton(withTitle: "Send Anyway"); a.addButton(withTitle: "Check Them First")
+            guard a.runModal() == .alertFirstButtonReturn else { return }
+        }
         sent = true
         desk.saveLyrics(quiet: true)
         let words = desk.regionLyricsText
@@ -209,6 +216,10 @@ struct LyricsPane: View {
         Panel(title: "Lyrics", trailing: AnyView(HStack(spacing: 12) {
             if !desk.busy.isEmpty { ProgressView().controlSize(.small); Text(desk.busy).font(sk.value(11)).foregroundStyle(sk.accent) }
             if desk.editedCount > 0 { Text("\(desk.editedCount) lines changed").font(sk.value(11)).foregroundStyle(sk.accent) }
+            if desk.unsureCount > 0 {
+                Text("\(desk.unsureCount) unsure word\(desk.unsureCount == 1 ? "" : "s")").font(sk.value(11)).foregroundStyle(WordChip.gold)
+                Button("Next unsure") { desk.nextUnsure() }.help("Jump to the next unsure word (Tab)")
+            }
             Button("Recognise Lyrics") { desk.recognise() }.disabled(!desk.busy.isEmpty || desk.audioURL == nil)
                 .help("Hear the song, organise it into verses and choruses, time every word (the old lyrics go to versions/)")
             Toggle("Follow", isOn: $follow).toggleStyle(.checkbox).font(sk.value(11))
@@ -314,9 +325,17 @@ struct LineRow: View {
             }.padding(.vertical, 3)
         } else {
             VStack(alignment: .leading, spacing: 1) {
-                karaoke(sk)
-                    .font(current ? sk.label(26) : sk.label(21))
-                    .animation(.easeOut(duration: 0.15), value: current)
+                if line.words.contains(where: { $0.unsure }) {
+                    HStack(spacing: 0) {
+                        ForEach(Array(line.words.enumerated()), id: \.offset) { k, w in
+                            WordChip(line: line, k: k, word: w, color: wordColor(sk, w), size: current ? 26 : 21, lead: k > 0)
+                        }
+                    }
+                } else {
+                    karaoke(sk)
+                        .font(current ? sk.label(26) : sk.label(21))
+                        .animation(.easeOut(duration: 0.15), value: current)
+                }
                 if line.edited { syllables(line.text) }
             }
             .padding(.vertical, current ? 5 : 3).padding(.horizontal, 6)
@@ -342,6 +361,11 @@ struct LineRow: View {
     }
 
     func commit() { Desk.shared.edit(line.id, draft.trimmingCharacters(in: .whitespaces)) }
+
+    func wordColor(_ sk: Skin, _ w: Word) -> Color {
+        guard current else { return past ? sk.dim.opacity(0.75) : sk.dim }
+        return w.end <= time ? sk.accent : (w.start <= time ? .white : sk.ink)
+    }
 
     /// the sung words lit in the accent, the word being sung bright white, the rest of the current line in ink
     func karaoke(_ sk: Skin) -> Text {
@@ -369,6 +393,55 @@ struct LineRow: View {
     func tagName(_ t: String) -> String {
         let s = t.trimmingCharacters(in: CharacterSet(charactersIn: "[] "))
         return s.split(separator: ":", maxSplits: 1).first.map(String.init) ?? s
+    }
+}
+
+/// one word of a line with an unsure word in it; the unsure one has a dotted gold underline and opens its options
+struct WordChip: View {
+    static let gold = Color(red: 0.95, green: 0.76, blue: 0.25)
+    let line: LyricLine
+    let k: Int
+    let word: Word
+    let color: Color
+    let size: CGFloat
+    let lead: Bool
+    @State private var open = false
+    @State private var own = ""
+    var body: some View {
+        let sk = SkinStore.shared.skin
+        HStack(spacing: 0) {
+            if lead { Text(" ").font(sk.label(size)) }
+            Text(word.w).font(sk.label(size)).foregroundColor(word.unsure ? Self.gold : color)
+                .overlay(alignment: .bottom) {
+                    if word.unsure {
+                        Path { p in p.move(to: .zero); p.addLine(to: CGPoint(x: 400, y: 0)) }
+                            .stroke(Self.gold, style: StrokeStyle(lineWidth: 1.6, dash: [2, 3])).frame(height: 2).clipped().offset(y: 2)
+                    }
+                }
+                .onTapGesture { if word.unsure || !word.alts.isEmpty { open = true } }
+                .help(word.unsure ? "Not sure of this word: click for the options" : (word.alts.isEmpty ? "" : "Click for the other options"))
+                .popover(isPresented: $open, arrowEdge: .bottom) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Which word is sung?").font(sk.value(11)).foregroundStyle(sk.dim).padding(.bottom, 4)
+                        ForEach(Array(Set(word.alts + [word.w])).sorted(), id: \.self) { a in
+                            Button { Desk.shared.pickWord(line.id, k, a); open = false } label: {
+                                HStack {
+                                    Image(systemName: "checkmark").opacity(a == word.w ? 1 : 0)
+                                    Text(a).font(sk.label(15))
+                                    Spacer()
+                                    Text("\(Syllables.count(a)) syl").font(sk.value(10)).foregroundStyle(sk.dim)
+                                }.contentShape(Rectangle())
+                            }.buttonStyle(.plain).padding(.vertical, 3)
+                        }
+                        Divider()
+                        HStack {
+                            TextField("Type my own…", text: $own, onCommit: { Desk.shared.pickWord(line.id, k, own); open = false })
+                                .textFieldStyle(.roundedBorder).frame(width: 170)
+                            Button("Use") { Desk.shared.pickWord(line.id, k, own); open = false }.disabled(own.trimmingCharacters(in: .whitespaces).isEmpty)
+                        }
+                    }.padding(12).frame(minWidth: 240)
+                }
+        }
     }
 }
 

@@ -105,6 +105,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             case 31 where !ev.modifierFlags.contains(.option): d.markOut(); return nil     // O: out point
             case 7 where ev.modifierFlags.contains(.option): d.clearRegion(); return nil    // Alt-X: clear in and out
             case 37 where !ev.modifierFlags.contains(.option): d.loop.toggle(); return nil  // L: loop the region
+            case 48: d.nextUnsure(); return nil                                             // Tab: the next unsure word
             default: return ev
             }
         }

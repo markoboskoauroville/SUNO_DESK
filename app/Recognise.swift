@@ -9,6 +9,7 @@ import Foundation
 
 enum Recognise {
     struct Heard { let w: String; let start: Double; let end: Double }
+    struct Seg { let start: Double; let end: Double; let logprob: Double }
 
     /// 16 kHz mono 16-bit WAV (about 1.9 MB a minute; the engine takes up to 25 MB)
     static func speechWav(_ src: URL) throws -> URL {
@@ -53,14 +54,14 @@ enum Recognise {
         throw LineHelper.fail(last)
     }
 
-    static func hear(_ wav: URL, language: String?) throws -> (text: String, words: [Heard]) {
+    static func hear(_ wav: URL, language: String?, offset: Double = 0) throws -> (text: String, words: [Heard], segs: [Seg]) {
         let audio = try Data(contentsOf: wav)
         let data = try call { key in
             let b = "----sunodesk\(UUID().uuidString)"
             var body = Data()
             func field(_ k: String, _ v: String) { body.append("--\(b)\r\nContent-Disposition: form-data; name=\"\(k)\"\r\n\r\n\(v)\r\n".data(using: .utf8)!) }
             field("model", "whisper-large-v3"); field("response_format", "verbose_json"); field("temperature", "0")
-            field("timestamp_granularities[]", "word")
+            field("timestamp_granularities[]", "word"); field("timestamp_granularities[]", "segment")
             if let language { field("language", language) }
             body.append("--\(b)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"song.wav\"\r\nContent-Type: audio/wav\r\n\r\n".data(using: .utf8)!)
             body.append(audio); body.append("\r\n--\(b)--\r\n".data(using: .utf8)!)
@@ -73,9 +74,88 @@ enum Recognise {
         let j = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
         let words = (j["words"] as? [[String: Any]] ?? []).compactMap { w -> Heard? in
             guard let s = SongAnalysis.num(w["start"]), let e = SongAnalysis.num(w["end"]), e - s >= 0.04 else { return nil }
-            return Heard(w: (w["word"] as? String ?? "").trimmingCharacters(in: .whitespaces), start: s, end: e)
+            return Heard(w: (w["word"] as? String ?? "").trimmingCharacters(in: .whitespaces), start: s + offset, end: e + offset)
         }
-        return (j["text"] as? String ?? "", words)
+        let segs = (j["segments"] as? [[String: Any]] ?? []).compactMap { g -> Seg? in
+            guard let s = SongAnalysis.num(g["start"]), let e = SongAnalysis.num(g["end"]), let lp = SongAnalysis.num(g["avg_logprob"]) else { return nil }
+            return Seg(start: s + offset, end: e + offset, logprob: lp)
+        }
+        return (j["text"] as? String ?? "", words, segs)
+    }
+
+    /// the speech WAV in pieces of about a minute (the second hearing: a fresh ear on each piece)
+    static func pieces(_ wav: URL, seconds: Double = 60) throws -> [(URL, Double)] {
+        let f = try AVAudioFile(forReading: wav)
+        let sr = f.processingFormat.sampleRate, n = AVAudioFrameCount(seconds * sr)
+        var out: [(URL, Double)] = []
+        var pos: AVAudioFramePosition = 0
+        while pos < f.length {
+            f.framePosition = pos
+            let len = AVAudioFrameCount(min(Int64(n), f.length - pos))
+            guard let b = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: len) else { break }
+            try f.read(into: b, frameCount: len)
+            let u = FileManager.default.temporaryDirectory.appendingPathComponent("sunodesk-piece-\(UUID().uuidString).wav")
+            let w = try AVAudioFile(forWriting: u, settings: f.fileFormat.settings, commonFormat: f.processingFormat.commonFormat,
+                                    interleaved: f.processingFormat.isInterleaved)
+            try w.write(from: b)
+            out.append((u, Double(pos) / sr))
+            pos += AVAudioFramePosition(len)
+        }
+        return out
+    }
+
+    /// a word is unsure when the two hearings disagree about it, the first hearing did not really hear it, or whisper itself
+    /// was unsure of that stretch (avg_logprob); at most 30, the weakest first
+    static func flagUnsure(_ lines: inout [LyricLine], first: [Heard], second: [Heard], segs: [Seg]) {
+        var cands: [(Int, Int, Double)] = []
+        for li in lines.indices where !lines[li].tag {
+            for (k, w) in lines[li].words.enumerated() {
+                let n = norm(w.w)
+                guard n.count >= 3 else { continue }
+                let near: ([Heard]) -> Double = { hs in
+                    hs.filter { $0.end >= w.start - 1.5 && $0.start <= w.end + 1.5 }.map { similar(n, norm($0.w)) }.max() ?? 0
+                }
+                let a = near(first), b = second.isEmpty ? 1 : near(second)
+                let lp = segs.first { $0.start <= w.start && $0.end >= w.start }?.logprob ?? 0
+                var score = min(a, b)
+                if lp < -0.9 { score = min(score, 0.8) }
+                if score < 0.85 { cands.append((li, k, score)) }
+            }
+        }
+        for (li, k, _) in cands.sorted(by: { $0.2 < $1.2 }).prefix(30) { lines[li].words[k].unsure = true }
+    }
+
+    /// 2 to 4 options for every unsure word, from the language model, in one call
+    static func alternatives(_ lines: inout [LyricLine]) throws {
+        var items: [[String: Any]] = []
+        for li in lines.indices { for (k, w) in lines[li].words.enumerated() where w.unsure {
+            items.append(["id": "\(li).\(k)", "word": w.w, "line": lines[li].text])
+        } }
+        guard !items.isEmpty else { return }
+        let ask = String(data: (try? JSONSerialization.data(withJSONObject: items)) ?? Data(), encoding: .utf8) ?? "[]"
+        let system = "You help a singer check song lyrics heard by speech recognition. For each item (a word in its sung line) give 2 to 4 "
+            + "real words in the song's language that sound like it AND fit the line's meaning and syllables; the heard word first. "
+            + "Words that sound alike can be a deliberate gradation (Croatian: osjetiti / osvijestiti / osvijetliti). "
+            + "Answer only with a JSON object: {\"<id>\": [\"word\", ...], ...}"
+        let data = try call { key in
+            var r = URLRequest(url: URL(string: "https://api.groq.com/openai/v1/chat/completions")!)
+            r.httpMethod = "POST"; r.timeoutInterval = 120
+            r.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization"); r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            r.httpBody = try? JSONSerialization.data(withJSONObject: ["model": LineHelper.model, "temperature": 0.3,
+                "response_format": ["type": "json_object"],
+                "messages": [["role": "system", "content": system], ["role": "user", "content": ask]]])
+            return r
+        }
+        let j = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+        let txt = ((j["choices"] as? [[String: Any]])?.first?["message"] as? [String: Any])?["content"] as? String ?? "{}"
+        let m = (try? JSONSerialization.jsonObject(with: Data(txt.utf8))) as? [String: Any] ?? [:]
+        for (id, v) in m {
+            let p = id.split(separator: ".").compactMap { Int($0) }
+            guard p.count == 2, p[0] < lines.count, p[1] < lines[p[0]].words.count, let alts = v as? [String] else { continue }
+            var seen = Set<String>(), out: [String] = []
+            for a in [lines[p[0]].words[p[1]].w] + alts where !a.isEmpty && seen.insert(a.lowercased()).inserted { out.append(a) }
+            lines[p[0]].words[p[1]].alts = Array(out.prefix(5))
+        }
     }
 
     static func organise(_ text: String) throws -> String {
