@@ -83,7 +83,11 @@ enum Recognise {
             + "one sung line per line, grouped into sections with tags on their own line: [Intro], [Verse 1], [Verse 2], [Pre-Chorus], "
             + "[Chorus], [Bridge], [Outro]. A repeated refrain is a [Chorus] each time it comes back. Correct only words that are clearly "
             + "misheard (spelling, word breaks) and keep the singer's language; drop text that is not sung (credits, thanks, channel "
-            + "names, talking). Answer with the lyrics only, nothing else."
+            + "names, talking). Words that sound alike can be a deliberate gradation (in Croatian: osjetiti / osvijestiti / osvijetliti, "
+            + "feel / become conscious / light up): when a line is repeated with a small change, keep each repetition exactly as heard, "
+            + "never make two lines the same word because they sound alike. Where you are not sure which of two similar words is sung, "
+            + "write the one you hear and add ' (?)' at the end of that line for the singer to check by ear. "
+            + "Answer with the lyrics only, nothing else."
         let data = try call { key in
             var r = URLRequest(url: URL(string: "https://api.groq.com/openai/v1/chat/completions")!)
             r.httpMethod = "POST"; r.timeoutInterval = 120

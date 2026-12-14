@@ -33,7 +33,7 @@ extension Desk {
         return out
     }
     var regionLyricsText: String {
-        regionLines().map { $0.text }.joined(separator: "\n").replacingOccurrences(of: "\n[", with: "\n\n[")
+        regionLines().map { $0.text.replacingOccurrences(of: " (?)", with: "") }.joined(separator: "\n").replacingOccurrences(of: "\n[", with: "\n\n[")
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 

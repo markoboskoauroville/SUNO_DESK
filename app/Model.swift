@@ -148,7 +148,11 @@ final class Desk: ObservableObject {
     @Published var zoom: Double = 1            // 1 = the whole song in the window
     @Published var viewStart: Double = 0       // seconds at the left edge when zoomed
     @Published var busy = ""                   // a long step under way (recognising, sending)
-    @Published var fromSuno: [URL] = []        // song folders made by Send to Suno in this session
+    @Published var fromSuno: [URL] = []
+    @Published var diskChanged = false         // a watched file changed outside the app (Refresh.swift)
+    var diskSeen: [String: Date] = [:]
+    var folderWatch: DispatchSourceFileSystemObject?
+    var diskTimer: Timer?        // song folders made by Send to Suno in this session
     private var bag: Set<AnyCancellable> = []
 
     static let home = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Music/Suno Desk")
@@ -193,10 +197,9 @@ final class Desk: ObservableObject {
         folder = f
         UserDefaults.standard.set(f.path, forKey: "lastFolder")
         song = Self.readJSON(f.appendingPathComponent("song.json")) ?? [:]
-        let edited = Self.readJSON(f.appendingPathComponent("lyrics.edited.json"))
-        let orig = Self.readJSON(f.appendingPathComponent("lyrics.json"))
-        lines = ((edited ?? orig)?["lines"] as? [[String: Any]] ?? []).map(LyricLine.from)
+        lines = (lyricsFile().flatMap { Self.readJSON($0) }?["lines"] as? [[String: Any]] ?? []).map(LyricLine.from)
         dirty = false
+        noteDiskState(); diskChanged = false; watchFolder()
         inPoint = nil; outPoint = nil; loop = false; zoom = 1; viewStart = 0
         peaks = []; bands = []
         analysis = nil
@@ -227,6 +230,7 @@ final class Desk: ObservableObject {
     }
 
     // ------------------------------------------------------------------ waveform
+    func reloadWave() { if let a = audioURL { loadWave(a) } }
     private func loadWave(_ url: URL) {
         if let a = analysis {
             let mn = a.waveform("min"), mx = a.waveform("max")
@@ -341,6 +345,7 @@ final class Desk: ObservableObject {
                         try? data.write(to: f.appendingPathComponent("lyrics.json"))
                     }
                     try? FileManager.default.removeItem(at: f.appendingPathComponent("lyrics.edited.json"))
+                    self.noteDiskState()
                     self.dirty = false
                     self.busy = ""; self.status = "Lyrics recognised: \(timed.filter { !$0.tag }.count) lines in \(timed.filter { $0.tag }.count) sections"
                 }
@@ -382,6 +387,7 @@ final class Desk: ObservableObject {
                                 "lines": lines.map { $0.json() }]
         guard let data = try? JSONSerialization.data(withJSONObject: d, options: [.prettyPrinted, .sortedKeys]) else { return }
         try? data.write(to: f.appendingPathComponent("lyrics.edited.json"))
+        noteDiskState()
         if !quiet {
             let v = f.appendingPathComponent("versions"); try? FileManager.default.createDirectory(at: v, withIntermediateDirectories: true)
             let stamp = DateFormatter(); stamp.dateFormat = "yyyy-MM-dd HH.mm.ss"

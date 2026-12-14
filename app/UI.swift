@@ -212,8 +212,21 @@ struct LyricsPane: View {
             Button("Recognise Lyrics") { desk.recognise() }.disabled(!desk.busy.isEmpty || desk.audioURL == nil)
                 .help("Hear the song, organise it into verses and choruses, time every word (the old lyrics go to versions/)")
             Toggle("Follow", isOn: $follow).toggleStyle(.checkbox).font(sk.value(11))
+            Button("Refresh") { desk.refreshAsking() }.help("Reload the lyrics and song from disk (⌘R); keeps the play position and in/out")
             Button("Save") { desk.saveLyrics() }
         })) {
+            if desk.diskChanged {
+                HStack(spacing: 10) {
+                    Image(systemName: "arrow.triangle.2.circlepath").foregroundStyle(sk.accent)
+                    Text(desk.dirty ? "Lyrics changed on disk (you have unsaved edits here)" : "Lyrics changed on disk").font(sk.value(12))
+                    Spacer()
+                    Button("Refresh") { desk.refreshAsking() }
+                    Button("Ignore") { desk.noteDiskState(); desk.diskChanged = false }
+                }
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .background(RoundedRectangle(cornerRadius: 6).fill(sk.accent.opacity(0.14)))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(sk.accent.opacity(0.6)))
+            }
             if desk.lines.isEmpty {
                 VStack(spacing: 8) {
                     Spacer()

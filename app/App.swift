@@ -6,7 +6,7 @@
 import AppKit
 import SwiftUI
 
-let VERSION = 4
+let VERSION = 5
 let APP_NAME = "Suno Desk"
 
 // Started from main.swift (the embedded Chromium needs its own start and message loop).
@@ -48,6 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         fm.addItem(withTitle: "Open Song Folder…", action: #selector(openFolder), keyEquivalent: "o")
         fm.addItem(withTitle: "Open Audio File…", action: #selector(openAudio), keyEquivalent: "O")
         fm.addItem(withTitle: "Save Lyrics", action: #selector(save), keyEquivalent: "s")
+        fm.addItem(withTitle: "Refresh From Disk", action: #selector(refreshDisk), keyEquivalent: "r")
         fm.addItem(withTitle: "Revert to Suno's Lyrics", action: #selector(revert), keyEquivalent: "")
         fm.addItem(withTitle: "Show Song Folder in Finder", action: #selector(reveal), keyEquivalent: "")
         file.submenu = fm
@@ -68,6 +69,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func openAudio() { Desk.shared.chooseAudio() }
     @objc func save() { Desk.shared.saveLyrics() }
     @objc func revert() { Desk.shared.revertLyrics() }
+    @objc func refreshDisk() { Desk.shared.refreshAsking() }
     @objc func reveal() { if let f = Desk.shared.folder { NSWorkspace.shared.activateFileViewerSelecting([f]) } }
 
     /// Space = play / pause, left / right = 5 s, up / down = previous / next line; only when no text field has the focus
