@@ -1,0 +1,95 @@
+// Suno Groq Desk (Mac, Swift): Marko's desk for fixing a song's lyrics while it plays and making the new Suno song from it
+// (Marko, 14.12.2026: "I have the song down there in the player, I see the waveform ... the text is highlighted as in a
+// karaoke player ... then I can edit the text and then I can send it to Suno"). One window: the lyrics in the middle,
+// karaoke-style; the player with djay's waveform and sections at the bottom; his Suno at the side; one big button.
+// Compiled only by GitHub Actions (public repo SUNO_GROQ_DESK); the private repo SUNO_GROQ_DESK_PRIVATE keeps everything.
+import AppKit
+import SwiftUI
+
+let VERSION = 1
+let APP_NAME = "Suno Groq Desk"
+
+@main
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    var window: NSWindow!
+    static func main() { let app = NSApplication.shared; let d = AppDelegate(); app.delegate = d; app.setActivationPolicy(.regular); app.run() }
+
+    func applicationDidFinishLaunching(_ n: Notification) {
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1500, height: 940),
+                          styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+        window.title = APP_NAME
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.minSize = NSSize(width: 1000, height: 640)
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.backgroundColor = SkinStore.shared.skin.windowNSColor
+        window.contentView = NSHostingView(rootView: MainView())
+        window.delegate = self; window.setFrameAutosaveName("SunoGroqDeskMain"); window.center(); window.makeKeyAndOrderFront(nil)
+        buildMenu()
+        NSApp.activate(ignoringOtherApps: true)
+        enforceOneTitle()
+        keys()
+        Desk.shared.openStartSong()
+        Updater.checkAtStart()
+    }
+
+    func buildMenu() {
+        let menu = NSMenu(); let item = NSMenuItem(); menu.addItem(item)
+        let sub = NSMenu()
+        sub.addItem(withTitle: "About \(APP_NAME)", action: #selector(about), keyEquivalent: "")
+        sub.addItem(withTitle: "Check for Updates…", action: #selector(checkUpdates), keyEquivalent: "")
+        sub.addItem(.separator())
+        sub.addItem(withTitle: "Quit \(APP_NAME)", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        item.submenu = sub
+        let file = NSMenuItem(); menu.addItem(file); let fm = NSMenu(title: "File")
+        fm.addItem(withTitle: "Open Song Folder…", action: #selector(openFolder), keyEquivalent: "o")
+        fm.addItem(withTitle: "Open Audio File…", action: #selector(openAudio), keyEquivalent: "O")
+        fm.addItem(withTitle: "Save Lyrics", action: #selector(save), keyEquivalent: "s")
+        fm.addItem(withTitle: "Revert to Suno's Lyrics", action: #selector(revert), keyEquivalent: "")
+        fm.addItem(withTitle: "Show Song Folder in Finder", action: #selector(reveal), keyEquivalent: "")
+        file.submenu = fm
+        let edit = NSMenuItem(); menu.addItem(edit); let em = NSMenu(title: "Edit")
+        for (t, s, k) in [("Undo", "undo:", "z"), ("Redo", "redo:", "Z"), ("Cut", "cut:", "x"), ("Copy", "copy:", "c"),
+                          ("Paste", "paste:", "v"), ("Select All", "selectAll:", "a")] { em.addItem(withTitle: t, action: Selector(s), keyEquivalent: k) }
+        edit.submenu = em
+        let win = NSMenuItem(); menu.addItem(win); let wm = NSMenu(title: "Window")
+        wm.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        wm.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        win.submenu = wm
+        NSApp.mainMenu = menu
+    }
+
+    @objc func about() { NSApp.orderFrontStandardAboutPanel(nil) }
+    @objc func checkUpdates() { Updater.checkAtStart(delay: 0, manual: true) }
+    @objc func openFolder() { Desk.shared.chooseFolder() }
+    @objc func openAudio() { Desk.shared.chooseAudio() }
+    @objc func save() { Desk.shared.saveLyrics() }
+    @objc func revert() { Desk.shared.revertLyrics() }
+    @objc func reveal() { if let f = Desk.shared.folder { NSWorkspace.shared.activateFileViewerSelecting([f]) } }
+
+    /// Space = play / pause, left / right = 5 s, up / down = previous / next line; only when no text field has the focus
+    func keys() {
+        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { ev in
+            if ev.modifierFlags.contains(.command) { return ev }
+            if NSApp.keyWindow?.firstResponder is NSText { return ev }
+            let d = Desk.shared
+            switch ev.keyCode {
+            case 49: d.player.toggle(); return nil
+            case 123: d.player.seek(d.player.time - 5); return nil
+            case 124: d.player.seek(d.player.time + 5); return nil
+            case 126: d.jumpLine(-1); return nil
+            case 125: d.jumpLine(1); return nil
+            default: return ev
+            }
+        }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { true }
+    func applicationWillTerminate(_ n: Notification) { Desk.shared.saveLyrics(quiet: true) }
+
+    func enforceOneTitle() { window?.titleVisibility = .hidden }
+    func windowDidBecomeKey(_ n: Notification) { enforceOneTitle() }
+    func windowDidResize(_ n: Notification) { enforceOneTitle() }
+    func windowDidEnterFullScreen(_ n: Notification) { enforceOneTitle() }
+    func windowDidExitFullScreen(_ n: Notification) { enforceOneTitle() }
+}
